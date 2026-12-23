@@ -72,7 +72,7 @@ def split(p0, p1, p2, p3, t):
     return lerp(d, e), e, c, p3
 
 
-_NUM = re.compile(r'-?\d+(?:\.\d+)?')
+_NUM = re.compile(r'-?(?:\d+(?:\.\d*)?|\.\d+)')
 
 
 def mirror_d(d, axis=W / 2):

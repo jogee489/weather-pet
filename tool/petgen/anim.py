@@ -11,6 +11,8 @@ from rig import G, bake
 
 EYES = ['open', 'half', 'happy', 'sleep', 'squint', 'scared', 'big']
 CLOSED_EYES = {'happy', 'sleep', 'squint'}  # line-art eyes: nothing to blink
+BROWS = ('browL', 'browR')
+BROW_DOTS = ('browDotL', 'browDotR')  # dog: cream spots shown when no brow is
 MOUTHS = ['w', 'open', 'o', 'frown', 'wail', 'pant']
 ENTER, EXIT = 14, 10
 
@@ -32,9 +34,30 @@ def names(node):
     return out
 
 
-def used_variants(states):
+def parent_of(node, name):
+    """(parent group, index) of the child called name, or None."""
+    for i, c in enumerate(node.get('children', [])):
+        if c['name'] == name:
+            return node, i
+        if c['t'] == 'g':
+            hit = parent_of(c, name)
+            if hit:
+                return hit
+    return None
+
+
+def has_brow_dots(rig):
+    return find(rig, BROW_DOTS[0]) is not None
+
+
+def _neutral(neutral_face=None):
+    return {'eyes': 'open', 'mouth': 'w', **(neutral_face or {})}
+
+
+def used_variants(states, neutral_face=None):
     """Eye and mouth variants the states show; the rest never need exporting."""
-    eyes, mouths = {'open'}, {'w'}
+    nf = _neutral(neutral_face)
+    eyes, mouths = {'open', nf['eyes']}, {'w', nf['mouth']}
     for _, s in states:
         eyes.add(s.get('face', {}).get('eyes', 'open'))
         mouths.add(s.get('face', {}).get('mouth', 'w'))
@@ -46,15 +69,29 @@ def used_variants(states):
     return [k for k in EYES if k in eyes], [k for k in MOUTHS if k in mouths]
 
 
-def full_rig(pet, states):
+def full_rig(pet, states, neutral_face=None):
     """The rig with every eye and mouth variant the states use as its own group.
 
     Each eye is  eyeSlot<S> > [ eye<S> > [ eye<S>Blink > open variants,
     closed variants ], brow<S> ].  Baked blinks scale eye<S>; the app's random
     blink scales eye<S>Blink, so brows and line-art eyes are never squashed.
+    Brows (and the dog's brow dots, which a brow replaces) are squashed with
+    the eyes during the enter and exit blinks, where faces swap.
     """
-    eyes, mouths = used_variants(states)
+    eyes, mouths = used_variants(states, neutral_face)
     base = pet.build(brow_a=1e-9)
+    # A pet built with brows drops its brow dots; put them back as groups
+    # (pivot at the dot) so they can fade and squash.
+    plain = pet.build()
+    for name in BROW_DOTS:
+        hit = parent_of(plain, name)
+        if hit is None or find(base, name) is not None:
+            continue
+        parent, i = hit
+        dot = dict(parent['children'][i], name=name + 'Shape')
+        group = G(name, [dot], pivot=(dot['cx'], dot['cy']))
+        target = find(base, parent['name'])
+        target['children'].insert(min(i, len(target['children'])), group)
     for side in 'LR':
         slot = find(base, 'eye' + side)
         brows = [c for c in slot['children'] if c['name'].startswith('brow')]
@@ -81,12 +118,14 @@ def default(ch, face):
         return 1 if name[5:] == face['eyes'] else 0
     if name.startswith('mouth_'):
         return 1 if name[6:] == face['mouth'] else 0
+    if name in BROW_DOTS:
+        return 1 if not face.get('brow') else 0
     if name.startswith('brow') or name.startswith('fx'):
         return 0
     return 1
 
 
-def face_channels(face, eyes=EYES, mouths=MOUTHS):
+def face_channels(face, eyes=EYES, mouths=MOUTHS, brow_dots=False):
     out = {}
     for k in eyes:
         out[f'eyeL_{k}.o'] = out[f'eyeR_{k}.o'] = 1 if k == face.get('eyes', 'open') else 0
@@ -95,12 +134,14 @@ def face_channels(face, eyes=EYES, mouths=MOUTHS):
     b = face.get('brow')
     out['browL.o'] = out['browR.o'] = 1 if b else 0
     out['browL.rot'], out['browR.rot'] = -(b or 0), (b or 0)
+    if brow_dots:
+        out['browDotL.o'] = out['browDotR.o'] = 0 if b else 1
     return out
 
 
 def _is_face(ch):
     return ch.endswith('.o') and ch.split('.')[0].split('_')[0] in (
-        'eyeL', 'eyeR', 'mouth', 'browL', 'browR')
+        'eyeL', 'eyeR', 'mouth', *BROWS, *BROW_DOTS)
 
 
 def wave(base, amp, period, length, phase=0.0):
@@ -211,11 +252,16 @@ def chain(length, *parts):
     return out
 
 
-def timeline(states, neutral_face=None):
-    """states: [(name, dict(face=, pose=, loop=, length=))] -> tracks, markers, frames"""
-    nf = dict(eyes='open', mouth='w', **(neutral_face or {}))
-    used = used_variants(states)
-    chans = set(face_channels(nf, *used)) | {'root.scale', 'eyeL.scale', 'eyeR.scale'}
+def timeline(states, neutral_face=None, brow_dots=False):
+    """states: [(name, dict(face=, pose=, loop=, length=))] -> tracks, markers, frames
+
+    brow_dots: the rig has brow dots (see has_brow_dots) to swap with brows.
+    """
+    nf = _neutral(neutral_face)
+    used = (*used_variants(states, neutral_face), brow_dots)
+    squashed = ('eyeL', 'eyeR', *BROWS, *(BROW_DOTS if brow_dots else ()))
+    blinking = {f'{g}.scale' for g in squashed}
+    chans = set(face_channels(nf, *used)) | {'root.scale'} | blinking
     for _, s in states:
         chans |= set(s.get('pose', {})) | set(s.get('loop', {}))
     neutral = {ch: default(ch, nf) for ch in chans}
@@ -249,7 +295,10 @@ def timeline(states, neutral_face=None):
             tr, n, p, ce = tracks[ch], neutral[ch], pose[ch], closing.get(ch, 'lin')
             if _is_face(ch):
                 tr += [(a, n, 'hold'), (a + 6, p, 'hold'), (c + 4, n, 'hold')]
-            elif ch in ('eyeL.scale', 'eyeR.scale'):
+            elif ch in blinking and ch.split('.')[0] not in ('eyeL', 'eyeR') and not (
+                    s.get('face', nf).get('brow')):
+                tr += [(a, n, 'lin'), (end, n, 'lin')]  # no brow swap: stay still
+            elif ch in blinking:  # shut while the face swaps behind it
                 shut = (1, .08)
                 tr += [(a, n, 'lin'), (a + 3, n, 'lin'), (a + 5, shut, 'in'),
                        (a + 7, shut, 'lin'), (a + 10, p, 'out'), (b, p, 'lin')]

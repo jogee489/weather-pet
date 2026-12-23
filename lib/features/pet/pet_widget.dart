@@ -290,7 +290,9 @@ class _PetWidgetState extends State<PetWidget> with TickerProviderStateMixin {
       double phase) {
     final baked = lerpDouble(from, to, t) ?? 0;
     final now = _clock.elapsedMilliseconds.toDouble();
-    final windy = _shown == PetState.windy && _phase == _Phase.loop;
+    // The reduce-motion pose also sits in _Phase.loop; it must stay still.
+    final windy =
+        !_reduceMotion && _shown == PetState.windy && _phase == _Phase.loop;
     _gustEnvelope.aim(windy ? 1 : 0, now);
     return baked +
         gustOffset(

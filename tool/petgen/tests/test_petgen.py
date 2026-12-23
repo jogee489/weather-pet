@@ -162,3 +162,77 @@ class RigTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewTwoTest(unittest.TestCase):
+    """Findings from the second code review."""
+
+    @staticmethod
+    def _value_at(keys, frame):
+        last = None
+        for f, v, _ in sorted(keys, key=lambda k: k[0]):
+            if f > frame:
+                break
+            last = v
+        return last
+
+    @staticmethod
+    def _ancestors(root, name):
+        def walk(node, trail):
+            if node['name'] == name:
+                return trail
+            for c in node.get('children', []):
+                if c['t'] == 'g':
+                    hit = walk(c, trail + [node['name']])
+                    if hit is not None:
+                        return hit
+            return None
+        return walk(root, [])
+
+    def _assert_swaps_hidden(self, part):
+        for pet in PETS:
+            module, states = importlib.import_module(pet), _states(pet)
+            root = anim.full_rig(module, states)
+            if anim.find(root, part) is None:
+                continue
+            tracks, _, _ = anim.timeline(states, brow_dots=anim.has_brow_dots(root))
+            path = self._ancestors(root, part) + [part]
+            keys = sorted(tracks[f'{part}.o'], key=lambda k: k[0])
+            for (_, v0, _), (f1, v1, e1) in zip(keys, keys[1:]):
+                if e1 != 'hold' or v0 == v1:
+                    continue
+                hidden = any(f'{g}.scale' in tracks
+                             and self._value_at(tracks[f'{g}.scale'], f1)[1] < .2
+                             for g in path)
+                self.assertTrue(hidden, f'{pet}: {part} pops {v0}->{v1} on frame {f1}')
+
+    def test_brow_swaps_are_hidden(self):
+        self._assert_swaps_hidden('browL')
+        self._assert_swaps_hidden('browR')
+
+    def test_brow_dot_swaps_are_hidden(self):
+        self._assert_swaps_hidden('browDotL')
+        self._assert_swaps_hidden('browDotR')
+
+    def test_dog_keeps_its_brow_dots(self):
+        root = anim.full_rig(importlib.import_module('dog'), _states('dog'))
+        self.assertIsNotNone(anim.find(root, 'browDotL'))
+        self.assertIsNotNone(anim.find(root, 'browDotR'))
+
+    def test_brow_dots_show_only_without_brows(self):
+        tracks, markers, _ = anim.timeline(_states('dog'), brow_dots=True)
+        loops = {n[:-5]: t for n, t, _ in markers if n.endswith('.loop')}
+        brows = {name: s['face'].get('brow') for name, s in _states('dog')}
+        for name, start in loops.items():
+            dot = self._value_at(tracks['browDotL.o'], start)
+            self.assertEqual(dot, 0 if brows[name] else 1, name)
+
+    def test_neutral_face_shows_one_eye(self):
+        states = [('s', dict(face=dict(eyes='open', mouth='w'), length=40, pose={}, loop={}))]
+        tracks, _, _ = anim.timeline(states, neutral_face=dict(eyes='big'))
+        shown = [ch for ch, keys in tracks.items() if ch.startswith('eyeL_') and keys[0][1] == 1]
+        self.assertEqual(shown, ['eyeL_big.o'])
+
+    def test_paths_with_leading_dot_numbers_parse(self):
+        self.assertEqual(rig.commands('M .5 1 L -.25 3')[0][1], [.5, 1.0])
+        self.assertEqual(rig.commands('M .5 1 L -.25 3')[1][1], [-.25, 3.0])

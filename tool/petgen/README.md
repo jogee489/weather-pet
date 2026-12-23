@@ -33,6 +33,9 @@ python3 tool/petgen/sheet.py cat /tmp/cat_sheet.svg
   closed-eye variants], `brow<S>`]. Baked blinks scale `eye<S>`; the app's
   random blink scales `eye<S>Blink`, so brows and line-art eyes are never
   squashed. A baked `blink()` in a closed-eye state is a build error.
+- Brows, and the dog's brow dots they replace, switch on and off while the
+  enter or exit blink squashes them with the eyes, so they never pop.
+  `build.py` passes `brow_dots=` to `timeline()` when the rig has dots.
 - Only the eye and mouth variants a pet's states use are exported.
 - Loops start and end on the same pose, so they repeat without a jump.
   `timeline()` fails on a loop key past the loop length or a final key that

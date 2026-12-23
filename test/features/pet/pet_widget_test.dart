@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:weather_pet/core/models/pet_character.dart';
@@ -218,6 +220,56 @@ void main() {
       expect(peak(-3), 0);
       expect(peak(1).abs(), lessThanOrEqualTo(9));
     });
+  });
+
+  testWidgets('reduce motion: a windy pet does not flutter on repaint',
+      (tester) async {
+    final boundary = GlobalKey();
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: Center(
+          child: RepaintBoundary(
+            key: boundary,
+            child: const PetWidget(
+              character: PetCharacter.defaultCharacter,
+              petState: PetState.windy,
+              intensity: 1,
+            ),
+          ),
+        ),
+      ),
+    ));
+    await _load(tester);
+
+    // Anything that repaints the pet (the weather background fading, a
+    // rebuild) re-runs the Lottie delegates. Capture two repaints 50 ms apart.
+    Future<Uint8List> shot() async {
+      tester.renderObject(find.byType(Lottie)).markNeedsPaint();
+      await tester.pump();
+      late Uint8List bytes;
+      await tester.runAsync(() async {
+        final render = boundary.currentContext!.findRenderObject()!
+            as RenderRepaintBoundary;
+        final image = await render.toImage();
+        bytes = (await image.toByteData())!.buffer.asUint8List();
+      });
+      return bytes;
+    }
+
+    Future<void> wait(int ms) => tester
+        .runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+
+    await shot();
+    await wait(400); // longer than the gust fade-in
+    final a = await shot();
+    await wait(50);
+    final b = await shot();
+    var differ = 0;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) differ++;
+    }
+    expect(differ, 0, reason: 'ears or whiskers moved with reduce motion on');
   });
 
   testWidgets('reduce motion holds one still pose', (tester) async {
